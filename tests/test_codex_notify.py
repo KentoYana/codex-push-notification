@@ -54,6 +54,53 @@ class HookTests(unittest.TestCase):
         )
 
 
+class PlaybackTests(unittest.TestCase):
+    def test_default_patterns_are_distinct(self) -> None:
+        self.assertEqual(
+            notifier.playback_settings({"hook_event_name": "PermissionRequest"}, {}),
+            (2, 1.0),
+        )
+        self.assertEqual(
+            notifier.playback_settings({"hook_event_name": "Stop"}, {}),
+            (1, 1.0),
+        )
+
+    def test_repeats_and_volume_are_bounded(self) -> None:
+        with self.assertRaisesRegex(notifier.NotifyError, "between 1 and 5"):
+            notifier.playback_settings(
+                {"hook_event_name": "PermissionRequest"},
+                {"approval_repeats": 6},
+            )
+        with self.assertRaisesRegex(notifier.NotifyError, "between 0.0 and 1.0"):
+            notifier.playback_settings(
+                {"hook_event_name": "Stop"},
+                {"completion_volume": 1.1},
+            )
+
+    def test_event_launches_detached_sequence(self) -> None:
+        payload = {"hook_event_name": "PermissionRequest"}
+        config = {
+            "approval_sound": "Funk",
+            "approval_repeats": 3,
+            "approval_volume": 0.9,
+        }
+        with mock.patch.object(notifier.subprocess, "Popen") as popen:
+            sound = notifier.play_event(payload, config)
+        self.assertEqual(sound, Path("/System/Library/Sounds/Funk.aiff"))
+        command = popen.call_args.args[0]
+        self.assertEqual(command[-4:], ["_play", str(sound), "3", "0.9"])
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+    def test_sequence_plays_requested_count_with_gap(self) -> None:
+        completed = mock.Mock(returncode=0)
+        with mock.patch.object(
+            notifier.subprocess, "run", return_value=completed
+        ) as run, mock.patch.object(notifier.time, "sleep") as sleep:
+            self.assertEqual(notifier.play_sequence(Path("/sound.aiff"), 2, 1.0), 0)
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once_with(notifier.PLAYBACK_GAP_SECONDS)
+
+
 class DesktopEventTests(unittest.TestCase):
     @staticmethod
     def approval_record(call_id: str) -> dict[str, object]:

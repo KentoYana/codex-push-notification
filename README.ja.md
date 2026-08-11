@@ -39,8 +39,8 @@ codex-notify doctor
 
 | Event | Default音 | 検出元 |
 | --- | --- | --- |
-| 承認が必要 | Sosumi | `PermissionRequest` hook、Desktop watcher |
-| Codexのturn終了 | Glass | `Stop` hook、Desktop watcher |
+| 承認が必要 | Funkを2回 | `PermissionRequest` hook、Desktop watcher |
+| Codexのturn終了 | Heroを1回 | `Stop` hook、Desktop watcher |
 
 ここで「完了」は、Codexの1 turnが終了したという意味です。プロジェクト全体や
 複数turnにまたがる目的が完了したという意味ではありません。
@@ -63,8 +63,12 @@ codex-notify sounds
 
 ```json
 {
-  "approval_sound": "Ping",
-  "completion_sound": "Glass",
+  "approval_sound": "Funk",
+  "approval_repeats": 2,
+  "approval_volume": 1.0,
+  "completion_sound": "Hero",
+  "completion_repeats": 1,
+  "completion_volume": 1.0,
   "notify_approval": true,
   "notify_completion": true
 }
@@ -72,7 +76,8 @@ codex-notify sounds
 
 音はmacOS内蔵音の名前、または音声fileのabsolute pathで指定します。
 `CODEX_NOTIFY_APPROVAL_SOUND`、`CODEX_NOTIFY_COMPLETION_SOUND`、
-`CODEX_NOTIFY_CONFIG`でも上書きできます。
+`CODEX_NOTIFY_CONFIG`でも上書きできます。繰り返し回数は1〜5、再生音量は
+0.0〜1.0で指定します。この音量設定はMac全体の出力音量を変更しません。
 
 ## 主なcommand
 

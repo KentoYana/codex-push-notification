@@ -18,10 +18,14 @@ import time
 from typing import Any, Mapping, Optional
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MAX_STDIN_BYTES = 1024 * 1024
-DEFAULT_APPROVAL_SOUND = "/System/Library/Sounds/Sosumi.aiff"
-DEFAULT_COMPLETION_SOUND = "/System/Library/Sounds/Glass.aiff"
+DEFAULT_APPROVAL_SOUND = "/System/Library/Sounds/Funk.aiff"
+DEFAULT_COMPLETION_SOUND = "/System/Library/Sounds/Hero.aiff"
+DEFAULT_APPROVAL_REPEATS = 2
+DEFAULT_COMPLETION_REPEATS = 1
+DEFAULT_VOLUME = 1.0
+PLAYBACK_GAP_SECONDS = 0.18
 SUPPORTED_EVENTS = {"PermissionRequest", "Stop"}
 DESKTOP_APPROVAL_MARKER = re.compile(
     r'"sandbox_permissions"\s*:\s*"require_escalated"'
@@ -53,6 +57,10 @@ def load_config(path: Optional[Path] = None) -> dict[str, Any]:
     config: dict[str, Any] = {
         "approval_sound": DEFAULT_APPROVAL_SOUND,
         "completion_sound": DEFAULT_COMPLETION_SOUND,
+        "approval_repeats": DEFAULT_APPROVAL_REPEATS,
+        "completion_repeats": DEFAULT_COMPLETION_REPEATS,
+        "approval_volume": DEFAULT_VOLUME,
+        "completion_volume": DEFAULT_VOLUME,
         "notify_approval": True,
         "notify_completion": True,
     }
@@ -68,6 +76,10 @@ def load_config(path: Optional[Path] = None) -> dict[str, Any]:
     env_map = {
         "CODEX_NOTIFY_APPROVAL_SOUND": "approval_sound",
         "CODEX_NOTIFY_COMPLETION_SOUND": "completion_sound",
+        "CODEX_NOTIFY_APPROVAL_REPEATS": "approval_repeats",
+        "CODEX_NOTIFY_COMPLETION_REPEATS": "completion_repeats",
+        "CODEX_NOTIFY_APPROVAL_VOLUME": "approval_volume",
+        "CODEX_NOTIFY_COMPLETION_VOLUME": "completion_volume",
     }
     for env_name, key in env_map.items():
         if os.environ.get(env_name):
@@ -99,18 +111,69 @@ def event_enabled(payload: Mapping[str, Any], config: Mapping[str, Any]) -> bool
     return False
 
 
+def playback_settings(
+    payload: Mapping[str, Any], config: Mapping[str, Any]
+) -> tuple[int, float]:
+    completion = payload.get("hook_event_name") == "Stop"
+    prefix = "completion" if completion else "approval"
+    default_repeats = (
+        DEFAULT_COMPLETION_REPEATS if completion else DEFAULT_APPROVAL_REPEATS
+    )
+    try:
+        repeats = int(config.get(f"{prefix}_repeats", default_repeats))
+    except (TypeError, ValueError) as exc:
+        raise NotifyError(f"{prefix}_repeats must be an integer") from exc
+    try:
+        volume = float(config.get(f"{prefix}_volume", DEFAULT_VOLUME))
+    except (TypeError, ValueError) as exc:
+        raise NotifyError(f"{prefix}_volume must be a number") from exc
+    if not 1 <= repeats <= 5:
+        raise NotifyError(f"{prefix}_repeats must be between 1 and 5")
+    if not 0.0 <= volume <= 1.0:
+        raise NotifyError(f"{prefix}_volume must be between 0.0 and 1.0")
+    return repeats, volume
+
+
+def play_sequence(sound: Path, repeats: int, volume: float) -> int:
+    afplay = Path("/usr/bin/afplay")
+    for index in range(repeats):
+        try:
+            result = subprocess.run(
+                [str(afplay), "--volume", str(volume), str(sound)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError as exc:
+            raise NotifyError(f"cannot play {sound}: {exc}") from exc
+        if result.returncode != 0:
+            return result.returncode
+        if index + 1 < repeats:
+            time.sleep(PLAYBACK_GAP_SECONDS)
+    return 0
+
+
 def play_event(payload: Mapping[str, Any], config: Mapping[str, Any]) -> Path:
     if not event_enabled(payload, config):
         return Path()
     afplay = Path("/usr/bin/afplay")
     sound = sound_for(payload, config)
+    repeats, volume = playback_settings(payload, config)
     if not afplay.is_file():
         raise NotifyError("/usr/bin/afplay is unavailable; codex-notify requires macOS")
     if not sound.is_file():
         raise NotifyError(f"sound file does not exist: {sound}")
     try:
         subprocess.Popen(
-            [str(afplay), str(sound)],
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "_play",
+                str(sound),
+                str(repeats),
+                str(volume),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -547,6 +610,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, help="optional config JSON path")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    play_parser = subparsers.add_parser("_play", help=argparse.SUPPRESS)
+    play_parser.add_argument("sound", type=Path)
+    play_parser.add_argument("repeats", type=int)
+    play_parser.add_argument("volume", type=float)
+
     subparsers.add_parser("hook", help="read a Codex hook payload from stdin")
     test_parser = subparsers.add_parser("test", help="play one test sound")
     test_parser.add_argument("event", choices=("approval", "completion"))
@@ -573,6 +641,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "_play":
+        return play_sequence(args.sound, args.repeats, args.volume)
     config_path = args.config.expanduser() if args.config else default_config_path()
     config = load_config(config_path)
 

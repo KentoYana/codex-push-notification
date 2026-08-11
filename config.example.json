@@ -1,6 +1,10 @@
 {
-  "approval_sound": "Sosumi",
-  "completion_sound": "Glass",
+  "approval_sound": "Funk",
+  "approval_repeats": 2,
+  "approval_volume": 1.0,
+  "completion_sound": "Hero",
+  "completion_repeats": 1,
+  "completion_volume": 1.0,
   "notify_approval": true,
   "notify_completion": true
 }

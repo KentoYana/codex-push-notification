@@ -40,8 +40,8 @@ codex-notify doctor
 
 | Event | Default sound | Source |
 | --- | --- | --- |
-| Approval required | Sosumi | `PermissionRequest` hook; Desktop watcher fallback |
-| Codex turn finished | Glass | `Stop` hook; Desktop watcher fallback |
+| Approval required | Funk, twice | `PermissionRequest` hook; Desktop watcher fallback |
+| Codex turn finished | Hero, once | `Stop` hook; Desktop watcher fallback |
 
 “Finished” means that one Codex turn ended. It does not claim that a whole
 project, issue, or multi-turn objective is complete.
@@ -64,8 +64,12 @@ event:
 
 ```json
 {
-  "approval_sound": "Ping",
-  "completion_sound": "Glass",
+  "approval_sound": "Funk",
+  "approval_repeats": 2,
+  "approval_volume": 1.0,
+  "completion_sound": "Hero",
+  "completion_repeats": 1,
+  "completion_volume": 1.0,
   "notify_approval": true,
   "notify_completion": true
 }
@@ -73,7 +77,9 @@ event:
 
 A sound may be a built-in name or an absolute path to an audio file. Environment
 variables `CODEX_NOTIFY_APPROVAL_SOUND`, `CODEX_NOTIFY_COMPLETION_SOUND`, and
-`CODEX_NOTIFY_CONFIG` can override these values.
+`CODEX_NOTIFY_CONFIG` can override these values. Repeat counts may be 1–5 and
+playback volume may be 0.0–1.0. Playback volume does not alter the Mac's global
+output volume.
 
 ## Commands
 
