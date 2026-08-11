@@ -10,13 +10,16 @@ control.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import getpass
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import sys
+import time
 from typing import Any, Mapping, Optional
 from urllib import error, parse, request
 
@@ -25,6 +28,9 @@ DEFAULT_API_BASE = "https://api.pushover.net/1"
 DEFAULT_TIMEOUT_SECONDS = 5.0
 MAX_STDIN_BYTES = 1024 * 1024
 TITLE = "🔐 Codex approval required"
+DESKTOP_APPROVAL_MARKER = re.compile(
+    r'"sandbox_permissions"\s*:\s*"require_escalated"'
+)
 
 
 class PushError(RuntimeError):
@@ -38,6 +44,11 @@ def default_config_path() -> Path:
     xdg_config = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg_config).expanduser() if xdg_config else Path.home() / ".config"
     return base / "codex-approval-push" / "config.json"
+
+
+def default_sessions_root() -> Path:
+    codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    return codex_home.expanduser() / "sessions"
 
 
 def load_config(path: Optional[Path] = None) -> dict[str, Any]:
@@ -236,6 +247,190 @@ def test_payload(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _javascript_json_string(input_text: str, field: str) -> Optional[str]:
+    """Extract one JSON-encoded string value from a Functions exec script."""
+    pattern = re.compile(
+        rf'"{re.escape(field)}"\s*:\s*("(?:\\.|[^"\\])*")'
+    )
+    match = pattern.search(input_text)
+    if not match:
+        return None
+    try:
+        value = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def desktop_approval_from_record(
+    record: Mapping[str, Any], fallback_cwd: str = ""
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """Convert a Desktop Functions escalation record into hook-shaped data.
+
+    ChatGPT/Codex Desktop currently surfaces some command approvals in its host
+    layer instead of the lifecycle PermissionRequest hook. The request is first
+    persisted as a custom `exec` tool call. We only use the explicit escalation
+    marker, cwd, and human-readable justification; command text is never copied
+    into the push payload.
+    """
+    if record.get("type") != "response_item":
+        return None
+    payload = record.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("type") != "custom_tool_call" or payload.get("name") != "exec":
+        return None
+    input_text = payload.get("input")
+    if not isinstance(input_text, str) or "tools.exec_command" not in input_text:
+        return None
+    if not DESKTOP_APPROVAL_MARKER.search(input_text):
+        return None
+
+    call_id = str(payload.get("call_id") or payload.get("id") or "")
+    if not call_id:
+        return None
+    cwd = _javascript_json_string(input_text, "workdir") or fallback_cwd or os.getcwd()
+    reason = _javascript_json_string(input_text, "justification")
+    approval: dict[str, Any] = {
+        "cwd": cwd,
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash",
+        "tool_input": {
+            "description": reason or "command requires permission",
+        },
+    }
+    return call_id, approval
+
+
+def _rollout_cwd(path: Path) -> str:
+    """Read only the beginning of a rollout to obtain its session cwd."""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            for _ in range(20):
+                line = handle.readline()
+                if not line:
+                    break
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if record.get("type") == "session_meta":
+                    payload = record.get("payload", {})
+                    if isinstance(payload, dict) and payload.get("cwd"):
+                        return str(payload["cwd"])
+    except OSError:
+        return ""
+    return ""
+
+
+class DesktopApprovalWatcher:
+    """Incrementally watch Desktop rollout files without replaying history."""
+
+    def __init__(self, sessions_root: Path, config: Mapping[str, Any]) -> None:
+        self.sessions_root = sessions_root
+        self.config = config
+        self.offsets: dict[Path, int] = {}
+        self.buffers: dict[Path, bytes] = {}
+        self.rollout_cwds: dict[Path, str] = {}
+        self.seen: set[str] = set()
+        self.seen_order: list[str] = []
+
+    def initialize(self) -> None:
+        for path in self._files():
+            try:
+                self.offsets[path] = path.stat().st_size
+            except OSError:
+                continue
+            self.rollout_cwds[path] = _rollout_cwd(path)
+
+    def _files(self) -> list[Path]:
+        if not self.sessions_root.exists():
+            return []
+        return list(self.sessions_root.glob("*/*/*/rollout-*.jsonl"))
+
+    def _remember(self, call_id: str) -> bool:
+        if call_id in self.seen:
+            return False
+        self.seen.add(call_id)
+        self.seen_order.append(call_id)
+        if len(self.seen_order) > 1000:
+            expired = self.seen_order.pop(0)
+            self.seen.discard(expired)
+        return True
+
+    def poll(self) -> int:
+        delivered = 0
+        for path in self._files():
+            if path not in self.offsets:
+                self.offsets[path] = 0
+                self.rollout_cwds[path] = _rollout_cwd(path)
+            try:
+                size = path.stat().st_size
+                if size < self.offsets[path]:
+                    self.offsets[path] = 0
+                    self.buffers[path] = b""
+                with path.open("rb") as handle:
+                    handle.seek(self.offsets[path])
+                    chunk = handle.read()
+                    self.offsets[path] = handle.tell()
+            except OSError:
+                continue
+            if not chunk:
+                continue
+
+            data = self.buffers.get(path, b"") + chunk
+            lines = data.split(b"\n")
+            self.buffers[path] = lines.pop()
+            for raw_line in lines:
+                if not raw_line:
+                    continue
+                try:
+                    record = json.loads(raw_line)
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                parsed = desktop_approval_from_record(
+                    record, self.rollout_cwds.get(path, "")
+                )
+                if not parsed:
+                    continue
+                call_id, approval = parsed
+                if not self._remember(call_id):
+                    continue
+                try:
+                    request_id = send_notification(approval, self.config)
+                except (PushError, ValueError) as exc:
+                    print(
+                        f"{datetime.now(timezone.utc).isoformat()} "
+                        f"desktop approval notification failed: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    continue
+                print(
+                    f"{datetime.now(timezone.utc).isoformat()} "
+                    f"desktop approval notification sent; request={request_id}",
+                    flush=True,
+                )
+                delivered += 1
+        return delivered
+
+
+def watch_desktop(
+    sessions_root: Path,
+    config: Mapping[str, Any],
+    poll_interval: float,
+    once: bool = False,
+) -> int:
+    watcher = DesktopApprovalWatcher(sessions_root, config)
+    watcher.initialize()
+    print(f"Watching Codex Desktop approvals under {sessions_root}", flush=True)
+    while True:
+        watcher.poll()
+        if once:
+            return 0
+        time.sleep(poll_interval)
+
+
 def write_config(path: Path) -> None:
     print(f"Writing secure Pushover configuration to {path}")
     token = getpass.getpass("Pushover application API token: ").strip()
@@ -271,11 +466,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("hook", "test", "validate", "render", "configure"),
+        choices=("hook", "watch", "test", "validate", "render", "configure"),
         nargs="?",
         default="hook",
     )
     parser.add_argument("--config", type=Path, help="override config JSON path")
+    parser.add_argument(
+        "--sessions-root",
+        type=Path,
+        help="override Codex sessions directory for Desktop watch mode",
+    )
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=0.5,
+        help="Desktop watcher polling interval in seconds (default: 0.5)",
+    )
+    parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -288,6 +495,15 @@ def run(argv: Optional[list[str]] = None) -> int:
         return 0
 
     config = load_config(config_path)
+    if args.command == "watch":
+        if args.poll_interval <= 0:
+            raise PushError("poll interval must be greater than zero")
+        sessions_root = (
+            args.sessions_root.expanduser()
+            if args.sessions_root
+            else default_sessions_root()
+        )
+        return watch_desktop(sessions_root, config, args.poll_interval, args.once)
     if args.command == "validate":
         devices = validate_ipad(config)
         print(f"iPad target validated: {config['pushover_device']} ({', '.join(devices)})")

@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -98,6 +99,76 @@ class DeliveryTests(unittest.TestCase):
         ), mock.patch.object(notifier, "send_notification") as send:
             self.assertEqual(notifier.run(["hook"]), 0)
         send.assert_not_called()
+
+
+class DesktopApprovalTests(unittest.TestCase):
+    @staticmethod
+    def approval_record(call_id: str) -> dict[str, object]:
+        return {
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": call_id,
+                "input": (
+                    'const r = await tools.exec_command({'
+                    '"cmd":"printf super-secret",'
+                    '"workdir":"/work/Honzon",'
+                    '"sandbox_permissions":"require_escalated",'
+                    '"justification":"network access required"});'
+                ),
+            },
+        }
+
+    def test_extracts_desktop_escalation_without_command(self) -> None:
+        record = self.approval_record("call-123")
+        parsed = notifier.desktop_approval_from_record(record)
+        self.assertIsNotNone(parsed)
+        call_id, payload = parsed
+        self.assertEqual(call_id, "call-123")
+        self.assertEqual(payload["cwd"], "/work/Honzon")
+        self.assertEqual(payload["tool_name"], "Bash")
+        self.assertEqual(
+            payload["tool_input"]["description"], "network access required"
+        )
+        self.assertNotIn("super-secret", json.dumps(payload))
+
+    def test_ignores_non_escalated_desktop_call(self) -> None:
+        record = {
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": "call-123",
+                "input": 'await tools.exec_command({"cmd":"pwd"});',
+            },
+        }
+        self.assertIsNone(notifier.desktop_approval_from_record(record))
+
+    def test_watcher_skips_history_and_delivers_new_approval_once(self) -> None:
+        config = {
+            "pushover_token": "token",
+            "pushover_user_key": "user",
+            "pushover_device": "codex-ipad",
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            sessions = Path(temporary)
+            day = sessions / "2026" / "08" / "11"
+            day.mkdir(parents=True)
+            rollout = day / "rollout-test.jsonl"
+            rollout.write_text(
+                json.dumps(self.approval_record("old-call")) + "\n",
+                encoding="utf-8",
+            )
+            watcher = notifier.DesktopApprovalWatcher(sessions, config)
+            watcher.initialize()
+            with mock.patch.object(notifier, "send_notification", return_value="request") as send:
+                self.assertEqual(watcher.poll(), 0)
+                with rollout.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(self.approval_record("new-call")) + "\n")
+                self.assertEqual(watcher.poll(), 1)
+                self.assertEqual(watcher.poll(), 0)
+            send.assert_called_once()
 
 
 if __name__ == "__main__":

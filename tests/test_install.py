@@ -30,6 +30,15 @@ class InstallMergeTests(unittest.TestCase):
         self.assertEqual(groups[0]["matcher"], ".*")
         self.assertEqual(groups[0]["hooks"][0]["timeout"], 12)
 
+    def test_launch_agent_runs_desktop_watcher(self) -> None:
+        plist = installer.launch_agent_plist(
+            Path("/Users/example/.local/bin/codex-approval-push"),
+            Path("/Users/example/Library/Logs/watcher.log"),
+        )
+        self.assertIn("com.openai.codex-approval-push-watcher", plist)
+        self.assertIn("codex-approval-push", plist)
+        self.assertIn("<string>watch</string>", plist)
+
 
 if __name__ == "__main__":
     unittest.main()

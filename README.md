@@ -1,17 +1,17 @@
 # Codex Approval Push Notification for iPad
 
-Codexが承認を要求する直前の`PermissionRequest` hookを受け取り、プロジェクト名・Mac名・tool・理由をPushover経由で指定iPadへ送ります。macOSの通知や通知音には依存しません。複数のMacに同じhookを導入すると、1台のiPadを共通の承認要求通知端末として使えます。
+Codexが承認を要求する直前に、プロジェクト名・Mac名・tool・理由をPushover経由で指定iPadへ送ります。macOSの通知や通知音には依存しません。複数のMacに同じ設定を導入すると、1台のiPadを共通の承認要求通知端末として使えます。
+
+Codex CLIは公式の`PermissionRequest` lifecycle hookを使います。ChatGPT/Codex Desktopの一部の承認UIは現在このhookを通らないため、installerはCodexセッション記録に永続化された明示的な権限昇格要求を検出するmacOS LaunchAgentも導入します。どちらの経路も同じ通知生成・Pushover送信処理を使います。
 
 ```text
-Mac mini ── Codex ──┐
-                    │
-MacBook ─── Codex ──┼─→ PermissionRequest hook
-                    │              ↓
-その他Mac ─ Codex ──┘       codex-approval-push
-                                   ↓ HTTPS
-                             Pushover / APNs
-                                   ↓
-                                  iPad
+Mac mini ── Codex CLI ───── PermissionRequest hook ─┐
+                                                    │
+MacBook ─── Codex Desktop ─ approval watcher ──────┼─→ codex-approval-push
+                                                    │          ↓ HTTPS
+その他Mac ─ CLI / Desktop ─────────────────────────┘    Pushover / APNs
+                                                               ↓
+                                                              iPad
 ```
 
 通知本文はコマンドそのものを含めません。API key、token、パスワードなどがコマンドに入っていてもPush本文へ流出させず、次の情報だけを表示します。
@@ -68,7 +68,7 @@ Push受信にはiPadのWi-Fiまたはcellular data接続が必要です。iPadOS
 
 ## 各Macへの導入
 
-この手順をCodexを使うすべてのMacで行います。installerは既存の`~/.codex/hooks.json`を読み、既存hookを残したまま`PermissionRequest` hookを追加します。更新前にtimestamp付きbackupも作成します。
+この手順をCodexを使うすべてのMacで行います。installerは既存の`~/.codex/hooks.json`を読み、既存hookを残したまま`PermissionRequest` hookを追加します。更新前にtimestamp付きbackupも作成します。macOSではDesktop補完用LaunchAgentもinstallして直ちに起動します。
 
 まず変更予定を確認します。
 
@@ -88,6 +88,8 @@ python3 install.py
 - executable: `~/.local/bin/codex-approval-push`
 - Codex hook: `${CODEX_HOME:-~/.codex}/hooks.json`
 - secret config: `~/.config/codex-approval-push/config.json`
+- Desktop watcher: `~/Library/LaunchAgents/com.openai.codex-approval-push-watcher.plist`
+- watcher log: `~/Library/Logs/com.openai.codex-approval-push-watcher.log`
 
 `~/.local/bin`が`PATH`に入っていなくても、hookはabsolute pathで呼ぶため動作します。
 
@@ -116,6 +118,8 @@ Macを識別できるHost labelをMacごとに設定してください。Project
 - `CODEX_APPROVAL_PUSH_CONFIG`（config pathの変更）
 
 Codexをrestartし、CLIの`/hooks`で新しいhook定義をreviewしてtrustします。Codexは変更された非managed hookを、その定義hashが信頼されるまでskipします。すべてのprojectに適用するため、hookはproject-localではなくuser-levelにinstallします。
+
+Desktop watcherは`~/.codex/sessions`以下の追記だけを監視します。`sandbox_permissions: require_escalated`が明示されたDesktop tool callから作業directoryと承認理由を取り出しますが、command本文は通知payloadへコピーしません。LaunchAgentが不要なCLI専用Macでは`python3 install.py --no-desktop-watcher`を使えます。
 
 ## 検証
 
@@ -153,7 +157,7 @@ CODEX_APPROVAL_PUSH_CONFIG=./config.example.json \
 
 `config.example.json`のplaceholder tokenはrenderではnetworkへ送信されません。
 
-### 5. Codex PermissionRequest end-to-end test
+### 5. Codex CLI PermissionRequest end-to-end test
 
 各Macで以下を行います。
 
@@ -163,12 +167,25 @@ CODEX_APPROVAL_PUSH_CONFIG=./config.example.json \
 4. iPad通知のHostがtest中のMac、Projectがtest中のprojectと一致することを確認する。
 5. Mac mini、MacBook、その他すべてのCodex実行Macで繰り返す。
 
+### 6. Codex Desktop approval end-to-end test
+
+各MacのChatGPT/Codex Desktopで、sandbox外への安全な操作など実際の承認dialogを出すtestを行います。iPad通知がdialogと同時期に届き、Project、Host、Tool、Reasonが一致することを確認します。
+
+watcherの起動状態と直近logは次のcommandで確認できます。
+
+```bash
+launchctl print "gui/$(id -u)/com.openai.codex-approval-push-watcher"
+tail -n 20 ~/Library/Logs/com.openai.codex-approval-push-watcher.log
+```
+
 最終success conditionは、対象となる**すべてのMacの実際の`PermissionRequest`から、同じiPadへの通知到達を目視確認できること**です。このrepository単体のunit testやAPI受理だけではend-to-end完了とは判定しません。
 
 ## 運用とtroubleshooting
 
 - 承認処理自体は変更しません。hookはallow/deny JSONをstdoutへ返さないため、承認は従来どおりCodex UIで行います。
+- Desktop watcherも承認への応答や自動承認は行わず、セッション記録をread-onlyで監視します。
 - 通知失敗時、hookはnon-zeroで終了しCodex側にhook failureを表示しますが、通常の承認dialogは継続します。
+- Desktop watcherの送信失敗はwatcher logへ記録され、常駐監視は継続します。
 - `target device ... is not active; refusing to send`の場合は、Pushover dashboardのdevice名、Enabled状態、configの`pushover_device`を照合します。このfail-closed動作はiPhoneなどへのfallback防止です。
 - Pushover API tokenとUser Keyをrepositoryへcommitしないでください。標準config pathはrepository外です。
 - command本文はPushへ含めません。ReasonはCodex payloadにhuman-readable descriptionがある場合だけそれを使い、なければtool別の一般文言を使います。
