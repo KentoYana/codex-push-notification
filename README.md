@@ -19,7 +19,7 @@ plays a sound.
 ## Install
 
 ```bash
-brew install KentoYana/codex-notify/codex-notify
+brew install KentoYana/tap/codex-notify
 codex-notify install
 brew services start codex-notify
 ```
