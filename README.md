@@ -40,7 +40,7 @@ codex-notify doctor
 
 | Event | Default sound | Source |
 | --- | --- | --- |
-| Approval required | Funk, twice | `PermissionRequest` hook; Desktop watcher fallback |
+| Approval required | Funk, once | `PermissionRequest` hook; Desktop watcher fallback |
 | Codex turn finished | Hero, once | `Stop` hook; Desktop watcher fallback |
 
 “Finished” means that one Codex turn ended. It does not claim that a whole
@@ -65,7 +65,7 @@ event:
 ```json
 {
   "approval_sound": "Funk",
-  "approval_repeats": 2,
+  "approval_repeats": 1,
   "approval_volume": 1.0,
   "completion_sound": "Hero",
   "completion_repeats": 1,

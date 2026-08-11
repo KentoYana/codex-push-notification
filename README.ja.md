@@ -39,7 +39,7 @@ codex-notify doctor
 
 | Event | Default音 | 検出元 |
 | --- | --- | --- |
-| 承認が必要 | Funkを2回 | `PermissionRequest` hook、Desktop watcher |
+| 承認が必要 | Funkを1回 | `PermissionRequest` hook、Desktop watcher |
 | Codexのturn終了 | Heroを1回 | `Stop` hook、Desktop watcher |
 
 ここで「完了」は、Codexの1 turnが終了したという意味です。プロジェクト全体や
@@ -64,7 +64,7 @@ codex-notify sounds
 ```json
 {
   "approval_sound": "Funk",
-  "approval_repeats": 2,
+  "approval_repeats": 1,
   "approval_volume": 1.0,
   "completion_sound": "Hero",
   "completion_repeats": 1,
