@@ -1,0 +1,18 @@
+{
+  "description": "Send all Codex approval requests to the designated iPad",
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/Users/YOU/.local/bin/codex-approval-push\" hook",
+            "timeout": 12,
+            "statusMessage": "Notifying approval iPad"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "pushover_token": "YOUR_APPLICATION_API_TOKEN",
+  "pushover_user_key": "YOUR_USER_KEY",
+  "pushover_device": "codex-ipad",
+  "priority": 1,
+  "sound": "pushover",
+  "host_label": "Kentos-Mac-mini",
+  "project_aliases": {
+    "/absolute/path/to/project": "Honzon"
+  }
+}
