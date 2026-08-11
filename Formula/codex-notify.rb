@@ -1,8 +1,8 @@
 class CodexNotify < Formula
   desc "Play local macOS sounds for Codex approvals and completed turns"
-  homepage "https://github.com/KentoYana/homebrew-codex-notify"
-  url "https://raw.githubusercontent.com/KentoYana/homebrew-codex-notify/v0.1.0/codex_notify.py"
-  sha256 "34a72dc97224118885991acb39ce390ae241542c375b84dc3a2e0d6c16afac85"
+  homepage "https://github.com/KentoYana/codex-push-notification"
+  url "https://github.com/KentoYana/codex-push-notification/releases/download/v0.1.0/codex-notify-0.1.0.tar.gz"
+  sha256 "9b85ffe20bec27a52ba38cffa34bdc5f3d0d0c7961e4f3d94d2ef9bf988b97a5"
   license "MIT"
 
   depends_on :macos
