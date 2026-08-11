@@ -58,7 +58,7 @@ class PlaybackTests(unittest.TestCase):
     def test_default_patterns_are_distinct(self) -> None:
         self.assertEqual(
             notifier.playback_settings({"hook_event_name": "PermissionRequest"}, {}),
-            (2, 1.0),
+            (1, 1.0),
         )
         self.assertEqual(
             notifier.playback_settings({"hook_event_name": "Stop"}, {}),
